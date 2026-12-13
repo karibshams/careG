@@ -37,3 +37,10 @@ Measured on a 24-document synthetic labeled dataset (`python -m tests.evaluate`)
 | Field Extraction Accuracy | 100.0% (64 / 64 fields) |
 | Average Processing Time | 766.56 ms |
 | Document Success Rate | 100.0% |
+
+## 4. Limitations
+
+- **Synthetic clean data:** All 20 valid documents were synthetically generated with clean, consistent layouts rather than noisy real-world vendor invoices.
+- **OCR not included in score:** Scanned PDF and image (`JPG`/`PNG`/`TIFF`) OCR accuracy was not included in this evaluation score.
+- **LLM run limited to 8 PDFs:** Only the 8 digital PDFs were evaluated with the Groq LLM (`llama-3.1-8b-instant`); spreadsheet formats (`XLSX`, `CSV`, `XLS`) were evaluated via the deterministic structured-row path only.
+- **Corrupted files reported separately:** The 4 intentionally corrupted/empty files are reported in Section 2 (`Corrupted Catch Rate`) rather than folded into valid-document extraction accuracy.

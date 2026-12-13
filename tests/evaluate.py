@@ -325,6 +325,18 @@ def _write_markdown_report(results: dict) -> None:
             ]
         )
 
+    lines.extend(
+        [
+            "",
+            "## 4. Limitations",
+            "",
+            "- **Synthetic clean data:** All 20 valid documents were synthetically generated with clean, consistent layouts rather than noisy real-world vendor invoices.",
+            "- **OCR not included in score:** Scanned PDF and image (`JPG`/`PNG`/`TIFF`) OCR accuracy was not included in this evaluation score.",
+            "- **LLM run limited to 8 PDFs:** Only the 8 digital PDFs were evaluated with the Groq LLM (`llama-3.1-8b-instant`); spreadsheet formats (`XLSX`, `CSV`, `XLS`) were evaluated via the deterministic structured-row path only.",
+            "- **Corrupted files reported separately:** The 4 intentionally corrupted/empty files are reported in Section 2 (`Corrupted Catch Rate`) rather than folded into valid-document extraction accuracy.",
+        ]
+    )
+
     Path("EVALUATION.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

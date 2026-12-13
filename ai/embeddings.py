@@ -31,7 +31,9 @@ class EmbeddingService:
         if key not in _MODEL_CACHE:
             from fastembed import TextEmbedding
 
-            _MODEL_CACHE[key] = TextEmbedding(model_name=model_name)
+            cache_dir = os.getenv("FASTEMBED_CACHE_PATH", "").strip() or None
+            kwargs = {"cache_dir": cache_dir} if cache_dir else {}
+            _MODEL_CACHE[key] = TextEmbedding(model_name=model_name, **kwargs)
         return _MODEL_CACHE[key]
 
     @classmethod
