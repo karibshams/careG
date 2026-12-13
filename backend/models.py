@@ -16,7 +16,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from backend.database import Base, is_postgres_url
+from backend.database import Base
 
 try:
     from pgvector.sqlalchemy import Vector
@@ -31,8 +31,8 @@ def _utcnow() -> dt.datetime:
 
 
 def _embedding_column_type():
-    if is_postgres_url() and Vector is not None:
-        return Vector(EMBEDDING_DIM)
+    if Vector is not None:
+        return Vector(EMBEDDING_DIM).with_variant(JSON(), "sqlite")
     return JSON
 
 

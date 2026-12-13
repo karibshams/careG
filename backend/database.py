@@ -30,7 +30,7 @@ class Base(DeclarativeBase):
 def init_db(target_engine=None) -> None:
     """Create database tables and enable pgvector when running on PostgreSQL."""
     eng = target_engine or engine
-    if str(eng.url).startswith("postgresql"):
+    if eng.dialect.name == "postgresql":
         with eng.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     import backend.models  # noqa: F401

@@ -17,7 +17,7 @@ from ai.embeddings import EmbeddingService
 from ai.extraction import InvoiceExtractor
 from ai.pipeline import DocumentProcessingError, DocumentProcessor, SUPPORTED_EXTENSIONS
 from ai.validation import FinancialValidator
-from backend.database import SessionLocal, is_postgres_url
+from backend.database import SessionLocal
 from backend.models import Document, Invoice, LineItem, ProcessingHistory, ValidationError
 from backend.schemas import (
     DashboardStatsSchema,
@@ -402,8 +402,9 @@ def search_documents(
     q_lower = query.lower()
     embedder = EmbeddingService()
     query_vec = embedder.generate(query) if mode in {"semantic", "hybrid"} else None
+    is_pg = db.get_bind().dialect.name == "postgresql"
 
-    if mode == "semantic" and is_postgres_url():
+    if mode == "semantic" and is_pg:
         pg_stmt = (
             select(Document, (1 - Document.embedding.cosine_distance(query_vec)).label("sim"))
             .options(
@@ -412,9 +413,12 @@ def search_documents(
                 selectinload(Document.validation_errors),
             )
             .where(Document.embedding.is_not(None))
-            .order_by(Document.embedding.cosine_distance(query_vec))
-            .limit(limit)
         )
+        if status:
+            pg_stmt = pg_stmt.where(Document.status == status)
+        if file_type:
+            pg_stmt = pg_stmt.where(Document.file_type == file_type.lower().lstrip("."))
+        pg_stmt = pg_stmt.order_by(Document.embedding.cosine_distance(query_vec)).limit(limit)
         rows = db.execute(pg_stmt).all()
         items = [
             SearchResultItem(

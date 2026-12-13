@@ -47,7 +47,7 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/careg
           EMBEDDING_PROVIDER: local-hash
-        run: python -m pytest -v
+        run: python -m pytest -v -rs
 
       - name: Run evaluation script (deterministic)
         env:
