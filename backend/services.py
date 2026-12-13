@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -40,6 +41,29 @@ def _safe_filename(filename: str) -> str:
     return cleaned or "upload"
 
 
+_MAGIC_SIGNATURES: dict[str, tuple[bytes, ...]] = {
+    ".pdf": (b"%PDF-",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".tiff": (b"II*\x00", b"MM\x00*"),
+    ".tif": (b"II*\x00", b"MM\x00*"),
+    ".xlsx": (b"PK\x03\x04",),
+    ".xls": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+}
+
+
+def validate_magic_bytes(ext: str, content: bytes, filename: str) -> None:
+    """Verify file header magic bytes match the declared extension."""
+    if ext == ".csv":
+        if b"\x00" in content[:4096]:
+            raise ValueError(f"Invalid CSV content in '{filename}' (binary bytes detected).")
+        return
+    sigs = _MAGIC_SIGNATURES.get(ext)
+    if sigs and not any(content.startswith(sig) for sig in sigs):
+        raise ValueError(f"File signature does not match extension '{ext}' for '{filename}'.")
+
+
 async def save_upload_to_disk(upload: UploadFile) -> tuple[str, str, int, str, str]:
     """Validate and save an uploaded file securely. Returns (filename, file_type, size, sha256, path)."""
     original_name = _safe_filename(upload.filename or "document")
@@ -54,12 +78,37 @@ async def save_upload_to_disk(upload: UploadFile) -> tuple[str, str, int, str, s
     if len(content) > max_bytes:
         raise ValueError(f"Uploaded file '{original_name}' exceeds {max_bytes // (1024 * 1024)} MB limit.")
 
+    validate_magic_bytes(ext, content, original_name)
+
     file_hash = hashlib.sha256(content).hexdigest()
     unique_name = f"{uuid.uuid4().hex}_{original_name}"
     dest = get_upload_dir() / unique_name
     dest.write_bytes(content)
 
     return original_name, ext.lstrip("."), len(content), file_hash, str(dest)
+
+
+def requeue_stuck_documents(session_factory=None, spawn_workers: bool = True) -> list[int]:
+    """Re-queue documents left in pending/queued/processing state on server startup."""
+    factory = session_factory or SessionLocal
+    db: Session = factory()
+    requeued_ids: list[int] = []
+    try:
+        stuck = db.scalars(
+            select(Document).where(Document.status.in_(("pending", "queued", "processing")))
+        ).all()
+        for doc in stuck:
+            doc.status = "pending"
+            _record_history(db, doc.id, "startup_recovery", "requeued", details="Re-queued on server startup")
+            requeued_ids.append(doc.id)
+        db.commit()
+    finally:
+        db.close()
+
+    if spawn_workers:
+        for doc_id in requeued_ids:
+            threading.Thread(target=process_document_job, args=(doc_id, factory), daemon=True).start()
+    return requeued_ids
 
 
 def _record_history(

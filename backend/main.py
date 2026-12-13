@@ -26,6 +26,7 @@ from backend.services import (
     cross_verify_documents,
     get_dashboard_stats,
     process_document_job,
+    requeue_stuck_documents,
     save_upload_to_disk,
     search_documents,
     to_document_summary,
@@ -37,6 +38,7 @@ load_dotenv()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    requeue_stuck_documents()
     yield
 
 

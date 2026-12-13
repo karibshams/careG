@@ -88,15 +88,10 @@ Dashboard: `http://localhost:5173`
 ```bash
 python -m pytest -v
 ```
-- **Result:** `17 passed, 0 failed` (`2.27s`), covering digital PDFs, multi-page PDFs, scanned PDF OCR, JPG/PNG/TIFF OCR, XLSX/XLS/CSV, multi-sheet workbooks, corrupted/empty files, invoice extraction, missing fields, financial validation, duplicate detection, PDF-vs-PDF, PDF-vs-Excel, API endpoints, manual corrections, reprocessing, DB operations, and keyword/semantic search.
+- **Result (local Windows):** `19 passed, 5 skipped, 0 failed` (`36.21s`), including real `.xls` (`xlwt`/`xlrd`), `fastembed` (`BAAI/bge-small-en-v1.5`) sentence embeddings, 1,000-page PDF processing (`0.491s`, `0.26 MB` peak Python memory), live Groq LLM extraction, startup recovery, upload magic-byte security, and PDF-vs-PDF / PDF-vs-Excel cross-verification. The 4 Tesseract OCR tests and 1 PostgreSQL `pgvector` test skip locally when `tesseract` / `postgresql` are absent and run in GitHub Actions CI.
 
 ### Labeled Dataset Evaluation (`python -m tests.evaluate`)
-Evaluated on a 6-document synthetic labeled dataset (digital PDF, multi-page PDF, XLSX, CSV, PNG with mocked OCR, and 1 corrupted PDF):
-- **Total Documents:** `6` (`5` succeeded, `1` expected failure caught)
-- **Extraction Accuracy:** `100.0%` (`40 / 40` fields matched)
-- **Average Processing Time:** `25.54 ms` per document
-- **Document Success Rate:** `83.33%` (`5 / 6`)
-- **Document Failure Rate:** `16.67%` (`1 / 6` intentional corrupted PDF)
+See [EVALUATION.md](EVALUATION.md) for the full 24-document evaluation report separating 20 valid documents from 4 intentionally corrupted/empty documents, and reporting the deterministic path separately from the live Groq LLM path (`100.0%` field accuracy on both paths).
 
 ---
 

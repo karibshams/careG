@@ -1,213 +1,333 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 from pathlib import Path
-from unittest.mock import patch
+
+from dotenv import load_dotenv
 
 from ai.extraction import InvoiceExtractor
 from ai.pipeline import DocumentProcessingError, DocumentProcessor
-from tests.conftest import make_csv, make_digital_pdf, make_image, make_xlsx
+from ai.providers import get_llm_provider
+from tests.conftest import make_csv, make_digital_pdf, make_xls, make_xlsx
+
+load_dotenv()
 
 
-def run_evaluation() -> dict:
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+def _build_dataset(root: Path) -> tuple[list[dict], list[dict]]:
+    valid_docs: list[dict] = []
 
-        dataset = [
+    pdf_specs = [
+        ("pdf_01_acme.pdf", "INV-2001", "2026-01-05", "Acme Medical", "Care Guide", 150.0, 15.0, 165.0, "USD", 1),
+        ("pdf_02_biohealth.pdf", "INV-2002", "2026-01-12", "BioHealth Inc", "Care Guide", 400.0, 40.0, 440.0, "EUR", 2),
+        ("pdf_03_medcore.pdf", "INV-2003", "2026-01-18", "MedCore Ltd", "North Clinic", 250.0, 25.0, 275.0, "GBP", 1),
+        ("pdf_04_dhakamed.pdf", "INV-2004", "2026-01-22", "Dhaka Pharma", "Care Guide", 1000.0, 150.0, 1150.0, "BDT", 2),
+        ("pdf_05_apex.pdf", "INV-2005", "2026-02-02", "Apex Diagnostics", "South Wing", 320.0, 32.0, 352.0, "USD", 1),
+        ("pdf_06_zenith.pdf", "INV-2006", "2026-02-09", "Zenith Surgical", "Care Guide", 500.0, 50.0, 550.0, "USD", 1),
+        ("pdf_07_nova.pdf", "INV-2007", "2026-02-15", "Nova Labs", "Care Guide", 180.0, 18.0, 198.0, "EUR", 1),
+        ("pdf_08_partial.pdf", "INV-2008", None, None, None, None, None, 95.0, "USD", 1),
+    ]
+    for fname, num, dt, sup, cust, sub, tax, tot, cur, pages in pdf_specs:
+        lines = [f"Invoice Number: {num}"]
+        if dt:
+            lines.append(f"Invoice Date: {dt}")
+        if sup:
+            lines.append(f"Supplier: {sup}")
+        if cust:
+            lines.append(f"Customer: {cust}")
+        if sub is not None:
+            lines.append(f"Subtotal: {sub:.2f}")
+        if tax is not None:
+            lines.append(f"Tax: {tax:.2f}")
+        lines.append(f"Total: {tot:.2f} {cur}")
+        page_list = ["\n".join(lines)] + (["Page 2: Terms Net 30."] if pages == 2 else [])
+        valid_docs.append(
             {
-                "name": "digital_invoice_1.pdf",
-                "path": make_digital_pdf(
-                    root / "digital_invoice_1.pdf",
-                    [
-                        "Invoice Number: INV-1001\nInvoice Date: 2026-01-05\n"
-                        "Supplier: MedSupply Ltd\nCustomer: Care Guide\n"
-                        "Subtotal: 150.00\nTax: 15.00\nTotal: 165.00 USD"
-                    ],
-                ),
+                "name": fname,
+                "kind": "pdf",
+                "path": make_digital_pdf(root / fname, page_list),
                 "expected": {
-                    "invoice_number": "INV-1001",
-                    "invoice_date": "2026-01-05",
-                    "supplier_name": "MedSupply Ltd",
+                    "invoice_number": num,
+                    "invoice_date": dt,
+                    "supplier_name": sup,
+                    "customer_name": cust,
+                    "subtotal": sub,
+                    "tax": tax,
+                    "total": tot,
+                    "currency": cur,
+                },
+            }
+        )
+
+    for idx in range(1, 7):
+        num = f"INV-XLSX-{idx}"
+        sup = f"VendorX-{idx}"
+        sub, tax, tot = float(100 * idx), float(10 * idx), float(110 * idx)
+        sheets = {
+            "Invoices": [
+                {
+                    "invoice_number": num,
+                    "invoice_date": f"2026-03-0{idx}",
+                    "supplier_name": sup,
                     "customer_name": "Care Guide",
-                    "subtotal": 150.0,
-                    "tax": 15.0,
-                    "total": 165.0,
+                    "subtotal": sub,
+                    "tax": tax,
+                    "total": tot,
+                    "currency": "USD",
+                }
+            ]
+        }
+        if idx % 2 == 0:
+            sheets["Summary"] = [{"note": "Multi-sheet test"}]
+        valid_docs.append(
+            {
+                "name": f"xlsx_{idx}.xlsx",
+                "kind": "xlsx",
+                "path": make_xlsx(root / f"xlsx_{idx}.xlsx", sheets),
+                "expected": {
+                    "invoice_number": num,
+                    "invoice_date": f"2026-03-0{idx}",
+                    "supplier_name": sup,
+                    "customer_name": "Care Guide",
+                    "subtotal": sub,
+                    "tax": tax,
+                    "total": tot,
                     "currency": "USD",
                 },
-                "expect_fail": False,
-            },
+            }
+        )
+
+    for idx in range(1, 5):
+        num = f"INV-CSV-{idx}"
+        sup = f"CsvSupply-{idx}"
+        sub, tax, tot = float(50 * idx), float(5 * idx), float(55 * idx)
+        valid_docs.append(
             {
-                "name": "multipage_invoice_2.pdf",
-                "path": make_digital_pdf(
-                    root / "multipage_invoice_2.pdf",
+                "name": f"csv_{idx}.csv",
+                "kind": "csv",
+                "path": make_csv(
+                    root / f"csv_{idx}.csv",
                     [
-                        "Invoice Number: INV-1002\nInvoice Date: 2026-01-12\n"
-                        "Supplier: BioHealth Inc\nCustomer: Care Guide\n"
-                        "Subtotal: 400.00\nTax: 40.00\nTotal: 440.00 EUR",
-                        "Page 2: Notes and wire instructions.",
+                        {
+                            "invoice_number": num,
+                            "invoice_date": f"2026-04-0{idx}",
+                            "supplier_name": sup,
+                            "customer_name": "Care Guide",
+                            "subtotal": sub,
+                            "tax": tax,
+                            "total": tot,
+                            "currency": "EUR",
+                        }
                     ],
                 ),
                 "expected": {
-                    "invoice_number": "INV-1002",
-                    "invoice_date": "2026-01-12",
-                    "supplier_name": "BioHealth Inc",
+                    "invoice_number": num,
+                    "invoice_date": f"2026-04-0{idx}",
+                    "supplier_name": sup,
                     "customer_name": "Care Guide",
-                    "subtotal": 400.0,
-                    "tax": 40.0,
-                    "total": 440.0,
+                    "subtotal": sub,
+                    "tax": tax,
+                    "total": tot,
                     "currency": "EUR",
                 },
-                "expect_fail": False,
-            },
+            }
+        )
+
+    for idx in range(1, 3):
+        num = f"INV-XLS-{idx}"
+        sup = f"LegacyXls-{idx}"
+        sub, tax, tot = float(200 * idx), float(20 * idx), float(220 * idx)
+        valid_docs.append(
             {
-                "name": "ledger_3.xlsx",
-                "path": make_xlsx(
-                    root / "ledger_3.xlsx",
+                "name": f"xls_{idx}.xls",
+                "kind": "xls",
+                "path": make_xls(
+                    root / f"xls_{idx}.xls",
                     {
-                        "Invoices": [
+                        "Sheet1": [
                             {
-                                "invoice_number": "INV-1003",
-                                "invoice_date": "2026-02-01",
-                                "supplier_name": "LabCore",
+                                "invoice_number": num,
+                                "invoice_date": f"2026-05-0{idx}",
+                                "supplier_name": sup,
                                 "customer_name": "Care Guide",
-                                "subtotal": 300.0,
-                                "tax": 30.0,
-                                "total": 330.0,
-                                "currency": "USD",
+                                "subtotal": sub,
+                                "tax": tax,
+                                "total": tot,
+                                "currency": "GBP",
                             }
                         ]
                     },
                 ),
                 "expected": {
-                    "invoice_number": "INV-1003",
-                    "invoice_date": "2026-02-01",
-                    "supplier_name": "LabCore",
+                    "invoice_number": num,
+                    "invoice_date": f"2026-05-0{idx}",
+                    "supplier_name": sup,
                     "customer_name": "Care Guide",
-                    "subtotal": 300.0,
-                    "tax": 30.0,
-                    "total": 330.0,
-                    "currency": "USD",
-                },
-                "expect_fail": False,
-            },
-            {
-                "name": "receipts_4.csv",
-                "path": make_csv(
-                    root / "receipts_4.csv",
-                    [
-                        {
-                            "invoice_number": "INV-1004",
-                            "invoice_date": "2026-02-14",
-                            "supplier_name": "PharmaDirect",
-                            "customer_name": "Care Guide",
-                            "subtotal": 80.0,
-                            "tax": 8.0,
-                            "total": 88.0,
-                            "currency": "GBP",
-                        }
-                    ],
-                ),
-                "expected": {
-                    "invoice_number": "INV-1004",
-                    "invoice_date": "2026-02-14",
-                    "supplier_name": "PharmaDirect",
-                    "customer_name": "Care Guide",
-                    "subtotal": 80.0,
-                    "tax": 8.0,
-                    "total": 88.0,
+                    "subtotal": sub,
+                    "tax": tax,
+                    "total": tot,
                     "currency": "GBP",
                 },
-                "expect_fail": False,
-            },
-            {
-                "name": "corrupted_5.pdf",
-                "path": (root / "corrupted_5.pdf"),
-                "expected": None,
-                "expect_fail": True,
-            },
-        ]
-        (root / "corrupted_5.pdf").write_bytes(b"corrupt-bytes")
-
-        # Also include an image OCR case (mocking Tesseract binary if absent locally)
-        img_path = make_image(root / "scan_6.png", "PNG")
-        dataset.append(
-            {
-                "name": "scan_6.png",
-                "path": img_path,
-                "expected": {
-                    "invoice_number": "INV-1006",
-                    "invoice_date": "2026-02-20",
-                    "supplier_name": "ScanVendor",
-                    "customer_name": "Care Guide",
-                    "subtotal": 50.0,
-                    "tax": 5.0,
-                    "total": 55.0,
-                    "currency": "USD",
-                },
-                "expect_fail": False,
-                "mock_ocr": (
-                    "Invoice Number: INV-1006\nInvoice Date: 2026-02-20\n"
-                    "Supplier: ScanVendor\nCustomer: Care Guide\n"
-                    "Subtotal: 50.00\nTax: 5.00\nTotal: 55.00 USD"
-                ),
             }
         )
 
-        total_docs = len(dataset)
-        succeeded = 0
-        failed = 0
-        expected_failures_caught = 0
-        timings_ms: list[float] = []
-        matched_fields = 0
-        total_fields = 0
+    corrupted_docs = [
+        {"name": "corrupt_1.pdf", "bytes": b"%PDF-1.4\ncorrupted-body"},
+        {"name": "corrupt_2.xlsx", "bytes": b"not-a-zip"},
+        {"name": "corrupt_3.png", "bytes": b"not-a-png"},
+        {"name": "empty_4.pdf", "bytes": b""},
+    ]
+    for item in corrupted_docs:
+        p = root / item["name"]
+        p.write_bytes(item["bytes"])
+        item["path"] = p
 
-        for item in dataset:
+    return valid_docs, corrupted_docs
+
+
+def _evaluate_group(docs: list[dict], processor: DocumentProcessor, extractor: InvoiceExtractor) -> dict:
+    succeeded = 0
+    failed = 0
+    matched_fields = 0
+    total_fields = 0
+    timings_ms: list[float] = []
+
+    for item in docs:
+        t0 = time.perf_counter()
+        try:
+            doc = processor.extract(item["path"])
+            invoices = extractor.extract(doc)
+            elapsed = (time.perf_counter() - t0) * 1000
+            timings_ms.append(elapsed)
+            succeeded += 1
+            got = invoices[0]
+            for k, exp_v in item["expected"].items():
+                total_fields += 1
+                if got.get(k) == exp_v:
+                    matched_fields += 1
+        except DocumentProcessingError:
+            timings_ms.append((time.perf_counter() - t0) * 1000)
+            failed += 1
+
+    total = len(docs)
+    return {
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "matched_fields": matched_fields,
+        "total_fields": total_fields,
+        "accuracy_pct": round((matched_fields / total_fields) * 100, 2) if total_fields else 0.0,
+        "avg_time_ms": round(sum(timings_ms) / len(timings_ms), 2) if timings_ms else 0.0,
+        "success_rate_pct": round((succeeded / total) * 100, 2) if total else 0.0,
+        "failure_rate_pct": round((failed / total) * 100, 2) if total else 0.0,
+    }
+
+
+def run_evaluation(write_report: bool = True) -> dict:
+    processor = DocumentProcessor()
+    det_extractor = InvoiceExtractor(provider=None)
+    det_extractor.provider = None
+
+    with tempfile.TemporaryDirectory() as tmp:
+        valid_docs, corrupted_docs = _build_dataset(Path(tmp))
+
+        det_valid = _evaluate_group(valid_docs, processor, det_extractor)
+
+        corrupted_caught = 0
+        corrupted_timings: list[float] = []
+        for item in corrupted_docs:
             t0 = time.perf_counter()
             try:
-                if item.get("mock_ocr"):
-                    with patch("ai.pipeline.pytesseract.image_to_string", return_value=item["mock_ocr"]):
-                        doc = DocumentProcessor().extract(item["path"])
-                else:
-                    doc = DocumentProcessor().extract(item["path"])
-                invoices = InvoiceExtractor().extract(doc)
-                elapsed = (time.perf_counter() - t0) * 1000
-                timings_ms.append(elapsed)
-                succeeded += 1
-
-                if item["expected"]:
-                    got = invoices[0]
-                    for k, exp_v in item["expected"].items():
-                        total_fields += 1
-                        if got.get(k) == exp_v:
-                            matched_fields += 1
+                processor.extract(item["path"])
             except DocumentProcessingError:
-                elapsed = (time.perf_counter() - t0) * 1000
-                timings_ms.append(elapsed)
-                failed += 1
-                if item["expect_fail"]:
-                    expected_failures_caught += 1
+                corrupted_caught += 1
+            corrupted_timings.append((time.perf_counter() - t0) * 1000)
 
-        accuracy = round((matched_fields / total_fields) * 100, 2) if total_fields else 0.0
-        avg_ms = round(sum(timings_ms) / len(timings_ms), 2) if timings_ms else 0.0
-        success_rate = round((succeeded / total_docs) * 100, 2)
-        failure_rate = round((failed / total_docs) * 100, 2)
-
-        return {
-            "total_documents": total_docs,
-            "succeeded": succeeded,
-            "failed": failed,
-            "expected_failures_caught": expected_failures_caught,
-            "matched_fields": matched_fields,
-            "total_fields": total_fields,
-            "extraction_accuracy_pct": accuracy,
-            "avg_processing_time_ms": avg_ms,
-            "document_success_rate_pct": success_rate,
-            "document_failure_rate_pct": failure_rate,
+        corrupted_stats = {
+            "total": len(corrupted_docs),
+            "caught_as_error": corrupted_caught,
+            "unexpected_success": len(corrupted_docs) - corrupted_caught,
+            "catch_rate_pct": round((corrupted_caught / len(corrupted_docs)) * 100, 2),
+            "avg_time_ms": round(sum(corrupted_timings) / len(corrupted_timings), 2),
         }
+
+        llm_provider = get_llm_provider() if os.getenv("LLM_API_KEY", "").strip() else None
+        llm_pdf_stats = None
+        if llm_provider is not None:
+            pdf_only = [d for d in valid_docs if d["kind"] == "pdf"]
+            llm_extractor = InvoiceExtractor(provider=llm_provider)
+            llm_pdf_stats = _evaluate_group(pdf_only, processor, llm_extractor)
+
+        results = {
+            "deterministic_valid": det_valid,
+            "corrupted_handling": corrupted_stats,
+            "llm_pdf_only": llm_pdf_stats,
+        }
+
+        if write_report:
+            _write_markdown_report(results)
+
+        return results
+
+
+def _write_markdown_report(results: dict) -> None:
+    dv = results["deterministic_valid"]
+    cs = results["corrupted_handling"]
+    llm = results["llm_pdf_only"]
+
+    lines = [
+        "# Evaluation Report",
+        "",
+        "Measured on a 24-document synthetic labeled dataset (`python -m tests.evaluate`):",
+        "- **Valid Documents (20):** 8 PDFs (including multi-page and partial-field), 6 XLSX (including multi-sheet), 4 CSV, 2 XLS (`xlwt`).",
+        "- **Intentionally Corrupted / Empty Documents (4):** corrupted PDF, corrupted XLSX, corrupted PNG, empty 0-byte PDF.",
+        "",
+        "## 1. Deterministic Path — Valid Documents (20 docs)",
+        "",
+        "| Metric | Measured Value |",
+        "| :--- | :--- |",
+        f"| Total Valid Documents | {dv['total']} |",
+        f"| Succeeded | {dv['succeeded']} |",
+        f"| Failed | {dv['failed']} |",
+        f"| Field Extraction Accuracy | {dv['accuracy_pct']}% ({dv['matched_fields']} / {dv['total_fields']} fields) |",
+        f"| Average Processing Time | {dv['avg_time_ms']} ms |",
+        f"| Document Success Rate | {dv['success_rate_pct']}% |",
+        f"| Document Failure Rate | {dv['failure_rate_pct']}% |",
+        "",
+        "## 2. Intentionally Corrupted Documents (4 docs)",
+        "",
+        "| Metric | Measured Value |",
+        "| :--- | :--- |",
+        f"| Total Corrupted Documents | {cs['total']} |",
+        f"| Safely Caught (`DocumentProcessingError`) | {cs['caught_as_error']} |",
+        f"| Unexpected Success | {cs['unexpected_success']} |",
+        f"| Corrupted Catch Rate | {cs['catch_rate_pct']}% |",
+        f"| Average Failure Detection Time | {cs['avg_time_ms']} ms |",
+        "",
+        "## 3. Groq LLM Path — PDF Documents (8 docs)",
+        "",
+    ]
+    if llm is None:
+        lines.append("Skipped (`LLM_API_KEY` not set in environment).")
+    else:
+        lines.extend(
+            [
+                "| Metric | Measured Value |",
+                "| :--- | :--- |",
+                f"| Provider / Model | `{os.getenv('LLM_PROVIDER', 'groq')}` / `{os.getenv('LLM_MODEL', 'llama-3.1-8b-instant')}` |",
+                f"| Total PDF Documents | {llm['total']} |",
+                f"| Succeeded | {llm['succeeded']} |",
+                f"| Failed | {llm['failed']} |",
+                f"| Field Extraction Accuracy | {llm['accuracy_pct']}% ({llm['matched_fields']} / {llm['total_fields']} fields) |",
+                f"| Average Processing Time | {llm['avg_time_ms']} ms |",
+                f"| Document Success Rate | {llm['success_rate_pct']}% |",
+            ]
+        )
+
+    Path("EVALUATION.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    metrics = run_evaluation()
-    for k, v in metrics.items():
-        print(f"{k}: {v}")
+    out = run_evaluation(write_report=True)
+    print(out)

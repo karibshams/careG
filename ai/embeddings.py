@@ -7,17 +7,44 @@ import re
 
 import httpx
 
+_MODEL_CACHE: dict[str, object] = {}
+
 
 class EmbeddingService:
-    """Generates dense vector embeddings via OpenAI API or deterministic local hashing."""
+    """Generates 384-d embeddings via fastembed (default), sentence-transformers, OpenAI, or labelled local-hash fallback."""
 
     def __init__(self, dim: int | None = None, provider: str | None = None) -> None:
         self.dim = dim or int(os.getenv("EMBEDDING_DIM", "384"))
-        self.provider = (provider or os.getenv("EMBEDDING_PROVIDER", "local-hash")).strip().lower()
+        self.provider = (provider or os.getenv("EMBEDDING_PROVIDER", "fastembed")).strip().lower()
         self.api_key = os.getenv("LLM_API_KEY", "").strip()
-        self.model = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small").strip()
+        default_models = {
+            "fastembed": "BAAI/bge-small-en-v1.5",
+            "sentence-transformers": "all-MiniLM-L6-v2",
+            "openai": "text-embedding-3-small",
+            "local-hash": "local-hash",
+        }
+        self.model = os.getenv("EMBEDDING_MODEL", "").strip() or default_models.get(self.provider, "BAAI/bge-small-en-v1.5")
+
+    @classmethod
+    def _get_fastembed_model(cls, model_name: str):
+        key = f"fastembed:{model_name}"
+        if key not in _MODEL_CACHE:
+            from fastembed import TextEmbedding
+
+            _MODEL_CACHE[key] = TextEmbedding(model_name=model_name)
+        return _MODEL_CACHE[key]
+
+    @classmethod
+    def _get_sentence_transformer(cls, model_name: str):
+        key = f"st:{model_name}"
+        if key not in _MODEL_CACHE:
+            from sentence_transformers import SentenceTransformer
+
+            _MODEL_CACHE[key] = SentenceTransformer(model_name)
+        return _MODEL_CACHE[key]
 
     def _local_hash_embedding(self, text: str) -> list[float]:
+        """Labelled test-only deterministic fallback embedding."""
         vec = [0.0] * self.dim
         tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
         if not tokens:
@@ -41,19 +68,34 @@ class EmbeddingService:
 
     def generate(self, text: str) -> list[float]:
         """Generate a dense embedding vector for semantic search."""
-        if self.provider == "openai" and self.api_key and text.strip():
-            try:
-                with httpx.Client(timeout=20.0) as client:
-                    resp = client.post(
-                        "https://api.openai.com/v1/embeddings",
-                        headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                        json={"model": self.model, "input": text[:8000], "dimensions": self.dim},
-                    )
-                    resp.raise_for_status()
-                    return resp.json()["data"][0]["embedding"]
-            except Exception:
-                pass
-        return self._local_hash_embedding(text)
+        clean_text = (text or "").strip()
+        if not clean_text:
+            return [0.0] * self.dim
+
+        if self.provider == "local-hash":
+            return self._local_hash_embedding(clean_text)
+
+        if self.provider == "fastembed":
+            model = self._get_fastembed_model(self.model)
+            vec = next(model.embed([clean_text[:4000]]))
+            return [round(float(x), 6) for x in vec.tolist()]
+
+        if self.provider == "sentence-transformers":
+            model = self._get_sentence_transformer(self.model)
+            vec = model.encode(clean_text[:4000], normalize_embeddings=True)
+            return [round(float(x), 6) for x in vec.tolist()]
+
+        if self.provider == "openai" and self.api_key:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(
+                    "https://api.openai.com/v1/embeddings",
+                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    json={"model": self.model, "input": clean_text[:8000], "dimensions": self.dim},
+                )
+                resp.raise_for_status()
+                return resp.json()["data"][0]["embedding"]
+
+        raise ValueError(f"Unsupported EMBEDDING_PROVIDER: {self.provider}")
 
     @staticmethod
     def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
