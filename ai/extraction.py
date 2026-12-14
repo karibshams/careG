@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ai.pipeline import ExtractedDocument
+from ai.pipeline import DocumentProcessor, ExtractedDocument
 from ai.providers import BaseLLMProvider, get_llm_provider
 
 EXTRACTION_SYSTEM_PROMPT = """You are an invoice information extraction engine.
@@ -29,65 +29,130 @@ Rules:
 
 
 class InvoiceExtractor:
-    """Structured invoice extractor supporting LLM providers, spreadsheets, and rule-based fallback."""
+    """Structured invoice extractor supporting LLM providers, spreadsheets, and field-by-field fallbacks."""
 
     CURRENCY_SYMBOLS = {"$": "USD", "€": "EUR", "£": "GBP", "৳": "BDT", "₹": "INR"}
+    TABLE_HEADER_WORDS = {"description", "item", "product", "service", "qty", "quantity", "unit price", "price", "rate", "amount"}
+    SUMMARY_LINE_RE = re.compile(r"^\s*(?:sub\s*total|subtotal|tax|vat|gst|grand\s*total|total\s*amount|total|amount\s*due|balance|invoice|date|supplier|vendor|customer|bill\s*to|---)", re.IGNORECASE)
 
     def __init__(self, provider: BaseLLMProvider | None = None) -> None:
         self.provider = provider if provider is not None else get_llm_provider()
 
     @staticmethod
     def to_float(value: Any) -> float | None:
+        """Parse US (1,200.00), European (1.200,00 / 1200,50), and currency-prefixed numbers."""
         if value is None or isinstance(value, bool):
             return None
         if isinstance(value, (int, float)):
             return round(float(value), 2)
-        cleaned = re.sub(r"[,$\€\£\৳\₹\s]", "", str(value))
+
+        raw = re.sub(r"[$€£৳₹\sA-Za-z]", "", str(value)).strip()
+        if not raw:
+            return None
+
+        # European format: 1.200,50 or 1200,50
+        if "," in raw and "." in raw:
+            if raw.rfind(",") > raw.rfind("."):
+                raw = raw.replace(".", "").replace(",", ".")
+            else:
+                raw = raw.replace(",", "")
+        elif "," in raw:
+            parts = raw.split(",")
+            if len(parts[-1]) in (1, 2) and len(parts) == 2:
+                raw = raw.replace(",", ".")
+            else:
+                raw = raw.replace(",", "")
+
         try:
-            return round(float(cleaned), 2)
+            return round(float(raw), 2)
         except ValueError:
             return None
 
     @staticmethod
-    def match_first(text: str, patterns: list[str]) -> str | None:
-        for pattern in patterns:
-            match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
-            if match:
-                val = match.group(1).strip()
-                if val:
-                    return val
-        return None
+    def match_with_confidence(text: str, patterns: list[str]) -> tuple[str | None, float]:
+        """Try primary and fallback patterns in order; return (value, confidence)."""
+        for idx, pattern in enumerate(patterns):
+            try:
+                match = re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
+                if match:
+                    val = match.group(1).strip()
+                    if val:
+                        return val, (0.95 if idx == 0 else 0.72)
+            except Exception:
+                continue
+        return None, 0.0
 
-    def extract_currency(self, text: str) -> str | None:
+    def extract_currency(self, text: str) -> tuple[str | None, float]:
         code_match = re.search(r"\b(USD|EUR|GBP|BDT|INR|CAD|AUD)\b", text, re.IGNORECASE)
         if code_match:
-            return code_match.group(1).upper()
+            return code_match.group(1).upper(), 0.95
         for sym, code in self.CURRENCY_SYMBOLS.items():
             if sym in text:
-                return code
-        return None
+                return code, 0.8
+        return None, 0.0
+
+    @classmethod
+    def _is_table_header(cls, line: str) -> bool:
+        low = line.lower()
+        hits = sum(1 for w in cls.TABLE_HEADER_WORDS if w in low)
+        return hits >= 2 and not re.search(r"\d+\.\d{2}", line)
+
+    TOTALS_STOP_RE = re.compile(
+        r"\b(?:sub\s*total|subtotal|tax(?:\s*\([^)]*\))?|vat|gst|grand\s*total|total\s*amount|amount\s*due|balance\s*due|total)\b",
+        re.IGNORECASE,
+    )
 
     def extract_line_items(self, text: str) -> list[dict[str, Any]]:
+        """Parse line-item rows from the right (ending in >= 3 numeric tokens), stopping at totals."""
         items: list[dict[str, Any]] = []
-        pattern = re.compile(
-            r"^(?P<desc>[A-Za-z0-9][A-Za-z0-9\s\-_/,.()]{2,50}?)\s+"
-            r"(?P<qty>\d+(?:\.\d+)?)\s+"
-            r"[\$€£]?(?P<price>\d+(?:,\d{3})*(?:\.\d{1,2})?)\s+"
-            r"[\$€£]?(?P<amount>\d+(?:,\d{3})*(?:\.\d{1,2})?)$",
-            re.MULTILINE,
-        )
-        for m in pattern.finditer(text):
-            desc = m.group("desc").strip()
-            if any(k in desc.lower() for k in ("subtotal", "total", "tax", "invoice", "date")):
+        num_token_re = re.compile(r"[\$€£৳₹]?\d[\d.,]*")
+        in_table = False
+
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
                 continue
-            items.append(
-                {
-                    "description": desc,
-                    "quantity": self.to_float(m.group("qty")),
-                    "unit_price": self.to_float(m.group("price")),
-                    "amount": self.to_float(m.group("amount")),
-                }
-            )
+            cleaned = re.sub(r"[|_}]+", " ", line).strip(" |_-.,}")
+            if not cleaned:
+                continue
+            if self._is_table_header(cleaned):
+                in_table = True
+                continue
+            if self.TOTALS_STOP_RE.search(cleaned):
+                if in_table:
+                    break
+                continue
+            if self.SUMMARY_LINE_RE.match(cleaned):
+                in_table = False
+                continue
+
+            matches = list(num_token_re.finditer(cleaned))
+            if len(matches) >= 3:
+                qty_m, price_m, amt_m = matches[-3], matches[-2], matches[-1]
+                trailing = cleaned[amt_m.end() :].strip(" |_-.,}")
+                desc = cleaned[: qty_m.start()].strip(" |_-.")
+                if not trailing and desc and re.search(r"[A-Za-z]", desc):
+                    items.append(
+                        {
+                            "description": desc,
+                            "quantity": self.to_float(qty_m.group(0)),
+                            "unit_price": self.to_float(price_m.group(0)),
+                            "amount": self.to_float(amt_m.group(0)),
+                            "unparsed": False,
+                        }
+                    )
+                    continue
+
+            if in_table and re.search(r"[A-Za-z]{2,}", cleaned) and re.search(r"\d", cleaned):
+                items.append(
+                    {
+                        "description": cleaned.strip(" |_-."),
+                        "quantity": None,
+                        "unit_price": None,
+                        "amount": None,
+                        "unparsed": True,
+                    }
+                )
         return items
 
     def extract_from_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -97,94 +162,109 @@ class InvoiceExtractor:
 
         grouped: dict[str, dict[str, Any]] = {}
         for idx, row in enumerate(rows):
-            lower = {str(k).lower().strip(): v for k, v in row.items()}
-            inv_num = (
-                lower.get("invoice_number")
-                or lower.get("invoice no")
-                or lower.get("invoice #")
-                or lower.get("invoice")
-            )
-            key = str(inv_num).strip() if inv_num is not None else f"ROW-{idx + 1}"
+            canon = {DocumentProcessor._canonical_header(k): v for k, v in row.items() if k != "_sheet"}
+            inv_num = canon.get("invoice_number")
+            desc = canon.get("description")
+            has_line_item = desc is not None and str(desc).strip() != ""
+            key = str(inv_num).strip() if (inv_num is not None and has_line_item) else f"ROW-{idx + 1}"
 
             if key not in grouped:
-                grouped[key] = {
+                rec = {
                     "invoice_number": str(inv_num).strip() if inv_num is not None else None,
-                    "invoice_date": str(lower.get("invoice_date") or lower.get("date") or "").strip() or None,
-                    "supplier_name": str(
-                        lower.get("supplier_name") or lower.get("supplier") or lower.get("vendor") or ""
-                    ).strip()
-                    or None,
-                    "customer_name": str(
-                        lower.get("customer_name") or lower.get("customer") or lower.get("client") or ""
-                    ).strip()
-                    or None,
-                    "subtotal": self.to_float(lower.get("subtotal")),
-                    "tax": self.to_float(lower.get("tax") or lower.get("vat")),
-                    "total": self.to_float(lower.get("total") or lower.get("amount") or lower.get("grand_total")),
-                    "currency": (str(lower.get("currency")).strip().upper() if lower.get("currency") else None),
+                    "invoice_date": str(canon.get("invoice_date") or "").strip() or None,
+                    "supplier_name": str(canon.get("supplier_name") or "").strip() or None,
+                    "customer_name": str(canon.get("customer_name") or "").strip() or None,
+                    "subtotal": self.to_float(canon.get("subtotal")),
+                    "tax": self.to_float(canon.get("tax")),
+                    "total": self.to_float(canon.get("total")),
+                    "currency": (str(canon.get("currency")).strip().upper() if canon.get("currency") else None),
                     "line_items": [],
                     "confidence_score": 0.95,
+                    "field_confidence": {},
                 }
+                for f in ("invoice_number", "invoice_date", "supplier_name", "customer_name", "subtotal", "tax", "total", "currency"):
+                    rec["field_confidence"][f] = 0.95 if rec[f] is not None else 0.0
+                grouped[key] = rec
 
-            desc = lower.get("description") or lower.get("item") or lower.get("product")
-            if desc is not None:
+            desc = canon.get("description")
+            if desc is not None and str(desc).strip():
                 grouped[key]["line_items"].append(
                     {
                         "description": str(desc).strip(),
-                        "quantity": self.to_float(lower.get("quantity") or lower.get("qty")),
-                        "unit_price": self.to_float(lower.get("unit_price") or lower.get("price")),
-                        "amount": self.to_float(
-                            lower.get("line_total") or lower.get("item_amount") or lower.get("amount")
-                        ),
+                        "quantity": self.to_float(canon.get("quantity")),
+                        "unit_price": self.to_float(canon.get("unit_price")),
+                        "amount": self.to_float(canon.get("amount")),
+                        "unparsed": False,
                     }
                 )
         return list(grouped.values())
 
     def rule_based_extract(self, text: str) -> dict[str, Any]:
-        invoice_number = self.match_first(
+        """Extract each field independently with fallbacks and per-field confidence."""
+        inv_num, c_num = self.match_with_confidence(
             text,
             [
-                r"invoice\s*(?:number|no|#)[:\s#]*([A-Za-z0-9\-/]+)",
-                r"inv[#:\s-]+([A-Za-z0-9\-/]+)",
+                r"invoice\s*(?:number|no|id|#)[:\s#]*([A-Za-z0-9\-/]+)",
+                r"\binv[#:\s-]+([A-Za-z0-9\-/]+)",
             ],
         )
-        invoice_date = self.match_first(
+        inv_date, c_date = self.match_with_confidence(
             text,
-            [r"(?:invoice\s*date|date)[:\s]*(\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{2}[/-]\d{4})"],
+            [
+                r"(?:invoice\s*date|issue\s*date|date)[:\s]*(\d{4}-\d{2}-\d{2}|\d{2}[/-]\d{2}[/-]\d{4})",
+                r"\b(\d{4}-\d{2}-\d{2})\b",
+            ],
         )
-        supplier_name = self.match_first(text, [r"(?:supplier|vendor|from)[:\s]+([^\n\r]+)"])
-        customer_name = self.match_first(text, [r"(?:customer|bill\s*to|billed\s*to|to)[:\s]+([^\n\r]+)"])
-        subtotal = self.to_float(
-            self.match_first(text, [r"subtotal[:\s]*[\$€£৳₹]?\s*([0-9,]+\.\d{1,2}|[0-9,]+)"])
+        supplier, c_sup = self.match_with_confidence(
+            text,
+            [r"(?:supplier|vendor|seller|from)[:\s]+([^\n\r]+)"],
         )
-        tax = self.to_float(
-            self.match_first(text, [r"(?:tax|vat)(?:\s*\([^)]+\))?[:\s]*[\$€£৳₹]?\s*([0-9,]+\.\d{1,2}|[0-9,]+)"])
+        customer, c_cust = self.match_with_confidence(
+            text,
+            [r"(?:customer|client|bill\s*to|billed\s*to)[:\s]+([^\n\r]+)"],
         )
-        total = self.to_float(
-            self.match_first(
-                text,
-                [r"\b(?:grand\s*total|total\s*amount|total)\b[:\s]*[\$€£৳₹]?\s*([0-9,]+\.\d{1,2}|[0-9,]+)"],
-            )
+        sub_raw, c_sub = self.match_with_confidence(
+            text,
+            [r"\b(?:sub\s*total|subtotal|net\s*amount)\b[:\s]*[\$€£৳₹]?\s*([0-9][0-9.,]*)"],
         )
-        currency = self.extract_currency(text)
+        tax_raw, c_tax = self.match_with_confidence(
+            text,
+            [r"\b(?:tax|vat|gst)\b(?:\s*\([^)]+\))?[:\s]*[\$€£৳₹]?\s*([0-9][0-9.,]*)"],
+        )
+        tot_raw, c_tot = self.match_with_confidence(
+            text,
+            [
+                r"\b(?:grand\s*total|total\s*amount|amount\s*due|total)\b[:\s]*[\$€£৳₹]?\s*([0-9][0-9.,]*)",
+            ],
+        )
+        currency, c_cur = self.extract_currency(text)
         line_items = self.extract_line_items(text)
 
-        populated = sum(
-            1 for f in (invoice_number, invoice_date, supplier_name, customer_name, subtotal, tax, total) if f is not None
-        )
-        confidence = round(min(0.95, 0.3 + populated * 0.09), 2) if populated else 0.2
+        field_confidence = {
+            "invoice_number": c_num,
+            "invoice_date": c_date,
+            "supplier_name": c_sup,
+            "customer_name": c_cust,
+            "subtotal": c_sub,
+            "tax": c_tax,
+            "total": c_tot,
+            "currency": c_cur,
+        }
+        non_zero = [v for v in field_confidence.values() if v > 0]
+        confidence = round(sum(non_zero) / len(field_confidence), 2) if non_zero else 0.0
 
         return {
-            "invoice_number": invoice_number,
-            "invoice_date": invoice_date,
-            "supplier_name": supplier_name,
-            "customer_name": customer_name,
-            "subtotal": subtotal,
-            "tax": tax,
-            "total": total,
+            "invoice_number": inv_num,
+            "invoice_date": inv_date,
+            "supplier_name": supplier,
+            "customer_name": customer,
+            "subtotal": self.to_float(sub_raw),
+            "tax": self.to_float(tax_raw),
+            "total": self.to_float(tot_raw),
             "currency": currency,
             "line_items": line_items,
             "confidence_score": confidence,
+            "field_confidence": field_confidence,
         }
 
     def normalize_payload(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -198,9 +278,11 @@ class InvoiceExtractor:
                     "quantity": self.to_float(item.get("quantity")),
                     "unit_price": self.to_float(item.get("unit_price")),
                     "amount": self.to_float(item.get("amount")),
+                    "unparsed": bool(item.get("unparsed", False)),
                 }
             )
         conf = self.to_float(raw.get("confidence_score"))
+        field_conf = raw.get("field_confidence") or {}
         return {
             "invoice_number": (str(raw["invoice_number"]).strip() if raw.get("invoice_number") else None),
             "invoice_date": (str(raw["invoice_date"]).strip() if raw.get("invoice_date") else None),
@@ -212,18 +294,51 @@ class InvoiceExtractor:
             "currency": (str(raw["currency"]).strip().upper() if raw.get("currency") else None),
             "line_items": items,
             "confidence_score": max(0.0, min(1.0, conf if conf is not None else 0.5)),
+            "field_confidence": field_conf,
         }
+
+    _OCR_JUNK_CHARS = " \t\r\n|_}{[]~`'\".,;:-"
+
+    @classmethod
+    def clean_ocr_text_field(cls, value: str | None) -> str | None:
+        """Strip stray OCR symbols, collapse spaces, and drop non-alphanumeric tokens."""
+        if value is None:
+            return None
+        tokens = [
+            tok.strip(cls._OCR_JUNK_CHARS)
+            for tok in str(value).split()
+        ]
+        kept = [tok for tok in tokens if tok and re.search(r"[A-Za-z0-9]", tok)]
+        cleaned = " ".join(kept).strip(cls._OCR_JUNK_CHARS)
+        return cleaned or None
+
+    @classmethod
+    def apply_ocr_field_cleaning(cls, record: dict[str, Any]) -> dict[str, Any]:
+        """Clean text fields on OCR-extracted records without altering digital/spreadsheet values."""
+        for field in ("invoice_number", "supplier_name", "customer_name", "currency"):
+            if record.get(field) is not None:
+                record[field] = cls.clean_ocr_text_field(record[field])
+        for item in record.get("line_items") or []:
+            if item.get("description") is not None:
+                item["description"] = cls.clean_ocr_text_field(item["description"]) or item["description"]
+        return record
 
     def extract(self, doc: ExtractedDocument) -> list[dict[str, Any]]:
         """Extract one or more structured invoice records from an ExtractedDocument."""
         if doc.structured_rows:
             return [self.normalize_payload(r) for r in self.extract_from_rows(doc.structured_rows)]
 
+        records: list[dict[str, Any]] | None = None
         if self.provider is not None and doc.raw_text:
             try:
                 llm_result = self.provider.extract_json(EXTRACTION_SYSTEM_PROMPT, doc.raw_text[:12000])
-                return [self.normalize_payload(llm_result)]
+                records = [self.normalize_payload(llm_result)]
             except Exception:
-                pass
+                records = None
 
-        return [self.normalize_payload(self.rule_based_extract(doc.raw_text))]
+        if records is None:
+            records = [self.normalize_payload(self.rule_based_extract(doc.raw_text))]
+
+        if doc.ocr_used:
+            return [self.apply_ocr_field_cleaning(r) for r in records]
+        return records
