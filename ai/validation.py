@@ -7,7 +7,16 @@ from typing import Any
 class FinancialValidator:
     """Validates extracted invoice fields, arithmetic consistency, duplicates, and cross-document matches."""
 
-    REQUIRED_FIELDS = ("invoice_number", "invoice_date", "supplier_name", "total")
+    REQUIRED_FIELDS = (
+        "invoice_number",
+        "invoice_date",
+        "supplier_name",
+        "customer_name",
+        "currency",
+        "subtotal",
+        "tax",
+        "total",
+    )
     COMPARE_FIELDS = ("supplier_name", "invoice_date", "subtotal", "tax", "total", "currency")
 
     @staticmethod
@@ -23,6 +32,16 @@ class FinancialValidator:
             return math.isfinite(num) and num >= 0.0
         except (TypeError, ValueError):
             return False
+
+    @classmethod
+    def _duplicate_key(cls, inv: dict[str, Any]) -> tuple[str, str, str, float | None] | None:
+        inv_num = cls._norm_str(inv.get("invoice_number"))
+        if not inv_num:
+            return None
+        source_key = cls._norm_str(str(inv.get("source_key") or inv.get("file_hash") or inv.get("document_id") or ""))
+        supplier = cls._norm_str(inv.get("supplier_name"))
+        total = round(float(inv["total"]), 2) if inv.get("total") is not None and cls._is_valid_number(inv.get("total")) else None
+        return (source_key, inv_num, supplier, total)
 
     def validate(
         self,
@@ -59,8 +78,21 @@ class FinancialValidator:
         line_items = invoice.get("line_items") or []
         line_sum = 0.0
         has_line_amounts = False
+        incomplete_lines = False
 
         for idx, item in enumerate(line_items):
+            if item.get("unparsed"):
+                incomplete_lines = True
+                errors.append(
+                    {
+                        "rule_code": "UNPARSED_LINE_ITEM",
+                        "severity": "warning",
+                        "field_name": f"line_items[{idx}]",
+                        "message": f"Line item {idx + 1} could not be parsed cleanly: '{item.get('description')}'.",
+                    }
+                )
+                continue
+
             qty, unit_price, amount = item.get("quantity"), item.get("unit_price"), item.get("amount")
             for fname, fval in (("quantity", qty), ("unit_price", unit_price), ("amount", amount)):
                 if not self._is_valid_number(fval):
@@ -78,19 +110,32 @@ class FinancialValidator:
                 if abs(expected - float(amount)) > 0.02:
                     errors.append(
                         {
-                            "rule_code": "LINE_ITEM_MISMATCH",
+                            "rule_code": "LINE_AMOUNT_MISMATCH",
                             "severity": "error",
                             "field_name": f"line_items[{idx}].amount",
                             "message": f"Line item '{item.get('description')}' amount {amount} != {qty} x {unit_price} ({expected}).",
                         }
                     )
-            if amount is not None and self._is_valid_number(amount):
+
+            if amount is None:
+                incomplete_lines = True
+            elif self._is_valid_number(amount):
                 line_sum += float(amount)
                 has_line_amounts = True
 
+        if incomplete_lines:
+            errors.append(
+                {
+                    "rule_code": "LINE_ITEMS_INCOMPLETE",
+                    "severity": "warning",
+                    "field_name": "line_items",
+                    "message": "Line items incomplete; subtotal consistency check skipped.",
+                }
+            )
+
         subtotal, tax, total = invoice.get("subtotal"), invoice.get("tax"), invoice.get("total")
 
-        if has_line_amounts and subtotal is not None and self._is_valid_number(subtotal):
+        if not incomplete_lines and has_line_amounts and subtotal is not None and self._is_valid_number(subtotal):
             if abs(round(line_sum, 2) - float(subtotal)) > 0.05:
                 errors.append(
                     {
@@ -114,6 +159,18 @@ class FinancialValidator:
                     }
                 )
 
+        field_conf = invoice.get("field_confidence") or {}
+        for fname, fscore in field_conf.items():
+            if 0.0 < float(fscore) < 0.7:
+                errors.append(
+                    {
+                        "rule_code": "LOW_CONFIDENCE_FIELD",
+                        "severity": "warning",
+                        "field_name": fname,
+                        "message": f"Low confidence ({fscore}) on field '{fname}'.",
+                    }
+                )
+
         conf = invoice.get("confidence_score")
         if conf is not None and float(conf) < 0.7:
             errors.append(
@@ -121,34 +178,22 @@ class FinancialValidator:
                     "rule_code": "LOW_CONFIDENCE",
                     "severity": "warning",
                     "field_name": "confidence_score",
-                    "message": f"Low extraction confidence ({conf}); manual review recommended.",
+                    "message": f"Low overall extraction confidence ({conf}); manual review recommended.",
                 }
             )
 
-        if existing_invoices and invoice.get("invoice_number"):
-            inv_num = self._norm_str(invoice.get("invoice_number"))
-            supplier = self._norm_str(invoice.get("supplier_name"))
-            inv_total = invoice.get("total")
-            inv_date = self._norm_str(invoice.get("invoice_date"))
-
+        dup_key = self._duplicate_key(invoice)
+        if existing_invoices and dup_key is not None and dup_key[0]:
             for existing in existing_invoices:
-                if self._norm_str(existing.get("invoice_number")) != inv_num:
-                    continue
-                same_supplier = supplier and self._norm_str(existing.get("supplier_name")) == supplier
-                same_total = (
-                    inv_total is not None
-                    and existing.get("total") is not None
-                    and abs(float(inv_total) - float(existing["total"])) <= 0.01
-                )
-                same_date = inv_date and self._norm_str(existing.get("invoice_date")) == inv_date
-                if same_supplier and (same_total or same_date):
+                ex_key = self._duplicate_key(existing)
+                if ex_key is not None and ex_key == dup_key:
                     is_duplicate = True
                     errors.append(
                         {
                             "rule_code": "DUPLICATE_INVOICE",
                             "severity": "warning",
                             "field_name": "invoice_number",
-                            "message": f"Duplicate invoice detected for {invoice.get('invoice_number')} ({invoice.get('supplier_name')}).",
+                            "message": f"Duplicate invoice '{invoice.get('invoice_number')}' detected within same source.",
                         }
                     )
                     break

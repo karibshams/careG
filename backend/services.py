@@ -125,21 +125,34 @@ def _record_history(
     )
 
 
+_PROCESSING_LOCK = threading.Lock()
+
+
 def _existing_invoice_dicts(db: Session, exclude_doc_id: int) -> list[dict[str, Any]]:
-    rows = db.scalars(select(Invoice).where(Invoice.document_id != exclude_doc_id)).all()
+    rows = db.execute(
+        select(Invoice, Document.file_hash)
+        .join(Document, Invoice.document_id == Document.id)
+        .where(Invoice.document_id != exclude_doc_id)
+    ).all()
     return [
         {
-            "invoice_number": r.invoice_number,
-            "supplier_name": r.supplier_name,
-            "total": r.total,
-            "invoice_date": r.invoice_date,
+            "source_key": fhash,
+            "invoice_number": inv.invoice_number,
+            "supplier_name": inv.supplier_name,
+            "total": inv.total,
+            "invoice_date": inv.invoice_date,
         }
-        for r in rows
+        for inv, fhash in rows
     ]
 
 
 def process_document_job(document_id: int, session_factory=None) -> None:
-    """Background worker function that runs extraction, AI parsing, validation, and embeddings."""
+    """Background worker function that processes documents strictly one at a time."""
+    with _PROCESSING_LOCK:
+        _run_document_job(document_id, session_factory=session_factory)
+
+
+def _run_document_job(document_id: int, session_factory=None) -> None:
     factory = session_factory or SessionLocal
     db: Session = factory()
     try:
@@ -192,6 +205,7 @@ def process_document_job(document_id: int, session_factory=None) -> None:
 
         t2 = time.perf_counter()
         for inv_payload in invoices_data:
+            inv_payload["source_key"] = doc.file_hash
             errors, is_dup, needs_review = validator.validate(inv_payload, existing)
             if needs_review:
                 any_review = True
@@ -287,7 +301,9 @@ def apply_manual_correction(db: Session, invoice_id: int, payload: InvoiceCorrec
     inv.confidence_score = max(inv.confidence_score, 0.95)
     db.flush()
 
+    doc = db.get(Document, inv.document_id)
     inv_dict = {
+        "source_key": doc.file_hash if doc else str(inv.document_id),
         "invoice_number": inv.invoice_number,
         "invoice_date": inv.invoice_date,
         "supplier_name": inv.supplier_name,
