@@ -1,0 +1,11 @@
+{
+  "invoice_number": "INV-FIX-001",
+  "invoice_date": "2026-07-10",
+  "supplier_name": "CareMed Supply",
+  "customer_name": "City Clinic",
+  "subtotal": 100.0,
+  "tax": 10.0,
+  "total": 110.0,
+  "currency": "USD",
+  "needs_review": false
+}

@@ -1,0 +1,11 @@
+{
+  "invoice_number": "INV-FIX-002",
+  "invoice_date": "2026-07-12",
+  "supplier_name": "LabOne Ltd",
+  "customer_name": "City Clinic",
+  "subtotal": 250.0,
+  "tax": 25.0,
+  "total": 275.0,
+  "currency": "EUR",
+  "needs_review": false
+}

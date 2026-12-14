@@ -1,0 +1,11 @@
+{
+  "invoice_number": "INV-FIX-003",
+  "invoice_date": "2026-07-15",
+  "supplier_name": "PharmaPlus",
+  "customer_name": "City Clinic",
+  "subtotal": 80.0,
+  "tax": 8.0,
+  "total": 88.0,
+  "currency": "GBP",
+  "needs_review": false
+}

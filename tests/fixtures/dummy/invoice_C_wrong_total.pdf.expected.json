@@ -1,0 +1,12 @@
+{
+  "invoice_number": "INV-1003",
+  "invoice_date": "2026-11-15",
+  "supplier_name": "Greenfield Tech Services",
+  "customer_name": "Fabrikam Holdings",
+  "currency": "USD",
+  "subtotal": 1050.0,
+  "tax": 105.0,
+  "total": 1200.0,
+  "line_item_count": 3,
+  "expected_error_codes": ["LINE_AMOUNT_MISMATCH", "TOTAL_MISMATCH"]
+}

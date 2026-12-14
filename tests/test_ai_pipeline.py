@@ -164,6 +164,123 @@ def test_invoice_extraction_and_missing_fields(tmp_path: Path):
     assert partial_inv["tax"] is None
 
 
+def test_table_header_skipping_and_unparsed_row_retention(tmp_path: Path):
+    text = """Invoice Number: INV-TBL-1
+Invoice Date: 2026-05-01
+Supplier: MedSupply
+Customer: Care Guide
+Description   Qty   Unit Price   Amount
+Surgical Gloves 2 50.00 100.00
+Garbled item 5x @@@
+Face Masks 4 25.00 100.00
+Subtotal: 200.00
+Tax: 20.00
+Total: 220.00 USD"""
+    pdf = make_digital_pdf(tmp_path / "table.pdf", [text])
+    doc = DocumentProcessor().extract(pdf)
+    extractor = InvoiceExtractor(provider=None)
+    extractor.provider = None
+    inv = extractor.extract(doc)[0]
+    assert len(inv["line_items"]) == 3
+    assert inv["line_items"][0]["description"] == "Surgical Gloves"
+    assert inv["line_items"][1]["unparsed"] is True
+    assert inv["line_items"][2]["description"] == "Face Masks"
+
+
+def test_ocr_noise_right_to_left_line_items_and_totals_stop():
+    noisy_ocr_text = """INVOICE
+Invoice Number: INV-OCR-77
+Invoice Date: 2026-11-09
+Currency: EUR
+Supplier: Bluepeak Supplies Co
+Description Qty Unit Price Amount
+| A4 Paper Box 10 24.00 240.00
+_ Printer Toner - 3 65.00 195.00
+. Stapler Set | 5 13.00 65.00
+} 7 - Subtotal 500.00
+, Tax (8%) 40.00
+Total 540.00"""
+    ext = InvoiceExtractor(provider=None)
+    ext.provider = None
+    inv = ext.rule_based_extract(noisy_ocr_text)
+    assert len(inv["line_items"]) == 3
+    assert [li["description"] for li in inv["line_items"]] == ["A4 Paper Box", "Printer Toner", "Stapler Set"]
+    assert [li["quantity"] for li in inv["line_items"]] == [10.0, 3.0, 5.0]
+    assert [li["unit_price"] for li in inv["line_items"]] == [24.0, 65.0, 13.0]
+    assert [li["amount"] for li in inv["line_items"]] == [240.0, 195.0, 65.0]
+    assert inv["subtotal"] == 500.0
+    assert inv["tax"] == 40.0
+    assert inv["total"] == 540.0
+
+
+def test_ocr_text_field_cleaning_only_when_ocr_used():
+    from ai.pipeline import ExtractedDocument
+
+    ocr_doc = ExtractedDocument(
+        filename="scan.pdf",
+        file_type="pdf",
+        ocr_used=True,
+        raw_text=(
+            "Invoice Number: INV-1001 |\n"
+            "Invoice Date: 2026-11-02\n"
+            "Currency: USD ;\n"
+            "Supplier: Northwind Traders Ltd | |\n"
+            "Bill To: _. Acme Corp }\n"
+            "Description Qty Unit Price Amount\n"
+            "Office Chair | 4 85.00 340.00\n"
+            "Subtotal 340.00\n"
+            "Tax 0.00\n"
+            "Total 340.00"
+        ),
+    )
+    ext = InvoiceExtractor(provider=None)
+    ext.provider = None
+    inv = ext.extract(ocr_doc)[0]
+    assert inv["invoice_number"] == "INV-1001"
+    assert inv["supplier_name"] == "Northwind Traders Ltd"
+    assert inv["customer_name"] == "Acme Corp"
+    assert inv["currency"] == "USD"
+    assert inv["line_items"][0]["description"] == "Office Chair"
+
+    # Digital doc (ocr_used=False) preserves exact text without OCR symbol stripping
+    digital_doc = ExtractedDocument(
+        filename="digital.pdf",
+        file_type="pdf",
+        ocr_used=False,
+        raw_text="Invoice Number: INV-1\nSupplier: Acme | Co.\nTotal: 10.00 USD",
+    )
+    dig_inv = ext.extract(digital_doc)[0]
+    assert dig_inv["supplier_name"] == "Acme | Co."
+
+
+def test_spreadsheet_fuzzy_headers_skip_non_invoice_sheets_and_eu_numbers(tmp_path: Path):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws_notes = wb.active
+    ws_notes.title = "Notes"
+    ws_notes.append(["Author", "Comment"])
+    ws_notes.append(["Admin", "Monthly summary sheet"])
+
+    ws_inv = wb.create_sheet("Invoices")
+    ws_inv.append([None, None, None])  # leading blank row
+    ws_inv.append(["Inv No", "Date", "Vendor", "Bill To", "Net Amount", "VAT", "Grand Total", "CCY"])
+    ws_inv.append(["INV-EU-1", "2026-06-01", "EuroMed", "Care Guide", "1.200,00", "120,00", "€1.320,00", "EUR"])
+    xlsx_path = tmp_path / "fuzzy.xlsx"
+    wb.save(xlsx_path)
+
+    doc = DocumentProcessor().extract(xlsx_path)
+    assert "Notes" in doc.skipped_sheets
+    assert doc.sheet_names == ["Invoices"]
+    inv = InvoiceExtractor(provider=None).extract(doc)[0]
+    assert inv["invoice_number"] == "INV-EU-1"
+    assert inv["supplier_name"] == "EuroMed"
+    assert inv["subtotal"] == 1200.0
+    assert inv["tax"] == 120.0
+    assert inv["total"] == 1320.0
+    assert inv["currency"] == "EUR"
+
+
 def test_provider_switching_interface():
     assert get_llm_provider(LLMConfig("groq", "llama-3.1-8b-instant", "", "https://api.groq.com/openai/v1")) is None
     groq_p = get_llm_provider(LLMConfig("groq", "llama-3.1-8b-instant", "key", "https://api.groq.com/openai/v1"))

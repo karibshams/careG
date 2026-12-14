@@ -1,0 +1,12 @@
+{
+  "invoice_number": "INV-1002",
+  "invoice_date": "2026-11-09",
+  "supplier_name": "Bluepeak Supplies Co",
+  "customer_name": null,
+  "currency": "EUR",
+  "subtotal": 500.0,
+  "tax": 40.0,
+  "total": 540.0,
+  "line_item_count": 3,
+  "expected_missing_field": "customer_name"
+}

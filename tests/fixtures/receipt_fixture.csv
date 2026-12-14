@@ -1,0 +1,2 @@
+invoice_number,invoice_date,supplier_name,customer_name,subtotal,tax,total,currency
+INV-FIX-003,2026-07-15,PharmaPlus,City Clinic,80.0,8.0,88.0,GBP

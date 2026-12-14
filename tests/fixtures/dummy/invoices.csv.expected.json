@@ -1,0 +1,25 @@
+{
+  "invoices": [
+    {
+      "invoice_number": "INV-1001",
+      "invoice_date": "2026-11-02",
+      "supplier_name": "Northwind Traders Ltd",
+      "customer_name": "Contoso Retail Inc",
+      "currency": "USD",
+      "subtotal": 1200.0,
+      "tax": 120.0,
+      "total": 1320.0
+    },
+    {
+      "invoice_number": "INV-1002",
+      "invoice_date": "2026-11-09",
+      "supplier_name": "Bluepeak Supplies Co",
+      "customer_name": "Globex Corporation",
+      "currency": "EUR",
+      "subtotal": 500.0,
+      "tax": 40.0,
+      "total": 540.0
+    }
+  ],
+  "duplicate_invoice_numbers": ["INV-1002"]
+}

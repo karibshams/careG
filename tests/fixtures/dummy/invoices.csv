@@ -1,0 +1,4 @@
+invoice_number,date,supplier,customer,currency,subtotal,tax,total
+INV-1001,2026-11-02,Northwind Traders Ltd,Contoso Retail Inc,USD,1200.00,120.00,1320.00
+INV-1002,2026-11-09,Bluepeak Supplies Co,Globex Corporation,EUR,500.00,40.00,540.00
+INV-1002,2026-11-09,Bluepeak Supplies Co,Globex Corporation,EUR,500.00,40.00,540.00
