@@ -8,11 +8,11 @@ Measured on a 24-document synthetic labeled dataset (`python -m tests.evaluate`)
 
 | Metric | Measured Value |
 | :--- | :--- |
-| Total Valid Documents | 20 |
-| Succeeded | 20 |
+| Total Valid Documents | 27 |
+| Succeeded | 27 |
 | Failed | 0 |
-| Field Extraction Accuracy | 100.0% (160 / 160 fields) |
-| Average Processing Time | 22.62 ms |
+| Field Extraction Accuracy | 100.0% (216 / 216 fields) |
+| Average Processing Time | 9.49 ms |
 | Document Success Rate | 100.0% |
 | Document Failure Rate | 0.0% |
 
@@ -24,21 +24,32 @@ Measured on a 24-document synthetic labeled dataset (`python -m tests.evaluate`)
 | Safely Caught (`DocumentProcessingError`) | 4 |
 | Unexpected Success | 0 |
 | Corrupted Catch Rate | 100.0% |
-| Average Failure Detection Time | 38.31 ms |
+| Average Failure Detection Time | 19.12 ms |
 
 ## 3. Groq LLM Path — PDF Documents (8 docs)
 
 | Metric | Measured Value |
 | :--- | :--- |
 | Provider / Model | `groq` / `llama-3.1-8b-instant` |
-| Total PDF Documents | 8 |
-| Succeeded | 8 |
+| Total PDF Documents | 11 |
+| Succeeded | 11 |
 | Failed | 0 |
-| Field Extraction Accuracy | 100.0% (64 / 64 fields) |
-| Average Processing Time | 766.56 ms |
+| Field Extraction Accuracy | 100.0% (88 / 88 fields) |
+| Average Processing Time | 356.47 ms |
 | Document Success Rate | 100.0% |
 
-## 4. Limitations
+## 4. OCR Dummy Files (`invoice_A_scanned.pdf`, `invoice_B_photo.png`)
+
+| Metric | Measured Value |
+| :--- | :--- |
+| Total OCR Documents | 2 |
+| Succeeded | 2 |
+| Field Extraction Accuracy | 87.5% (14 / 16 fields) |
+| Average Processing Time | 1299.87 ms |
+
+*(OCR accuracy depends on image quality, skew, lighting, and noise.)*
+
+## 5. Limitations
 
 - **Synthetic clean data:** All 20 valid documents were synthetically generated with clean, consistent layouts rather than noisy real-world vendor invoices.
 - **OCR not included in score:** Scanned PDF and image (`JPG`/`PNG`/`TIFF`) OCR accuracy was not included in this evaluation score.

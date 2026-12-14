@@ -183,6 +183,66 @@ def _build_dataset(root: Path) -> tuple[list[dict], list[dict]]:
         p.write_bytes(item["bytes"])
         item["path"] = p
 
+    fixtures_dir = Path(__file__).parent / "fixtures"
+    if fixtures_dir.exists():
+        import json
+
+        for exp_path in sorted(fixtures_dir.glob("*.expected.json")):
+            data_path = Path(str(exp_path).removesuffix(".expected.json"))
+            if data_path.exists():
+                exp_data = json.loads(exp_path.read_text(encoding="utf-8"))
+                valid_docs.append(
+                    {
+                        "name": f"fixture:{data_path.name}",
+                        "kind": data_path.suffix.lstrip("."),
+                        "path": data_path,
+                        "expected": {
+                            k: exp_data.get(k)
+                            for k in (
+                                "invoice_number",
+                                "invoice_date",
+                                "supplier_name",
+                                "customer_name",
+                                "subtotal",
+                                "tax",
+                                "total",
+                                "currency",
+                            )
+                        },
+                    }
+                )
+
+    dummy_dir = Path(__file__).parent / "fixtures" / "dummy"
+    if dummy_dir.exists():
+        import json
+
+        for fname in ("invoices.csv", "ledger.xlsx", "invoice_A_digital.pdf", "invoice_C_wrong_total.pdf"):
+            fpath = dummy_dir / fname
+            epath = dummy_dir / f"{fname}.expected.json"
+            if fpath.exists() and epath.exists():
+                edata = json.loads(epath.read_text(encoding="utf-8"))
+                exp = edata["invoices"][0] if "invoices" in edata else edata
+                valid_docs.append(
+                    {
+                        "name": f"dummy:{fname}",
+                        "kind": fpath.suffix.lstrip("."),
+                        "path": fpath,
+                        "expected": {
+                            k: exp.get(k)
+                            for k in (
+                                "invoice_number",
+                                "invoice_date",
+                                "supplier_name",
+                                "customer_name",
+                                "subtotal",
+                                "tax",
+                                "total",
+                                "currency",
+                            )
+                        },
+                    }
+                )
+
     return valid_docs, corrupted_docs
 
 
@@ -259,10 +319,46 @@ def run_evaluation(write_report: bool = True) -> dict:
             llm_extractor = InvoiceExtractor(provider=llm_provider)
             llm_pdf_stats = _evaluate_group(pdf_only, processor, llm_extractor)
 
+        import shutil, json
+
+        has_tess = bool(shutil.which("tesseract") or os.getenv("TESSERACT_CMD", "").strip())
+        ocr_stats = None
+        dummy_dir = Path(__file__).parent / "fixtures" / "dummy"
+        if has_tess and dummy_dir.exists():
+            ocr_docs = []
+            for fname in ("invoice_A_scanned.pdf", "invoice_B_photo.png"):
+                fpath = dummy_dir / fname
+                epath = dummy_dir / f"{fname}.expected.json"
+                if fpath.exists() and epath.exists():
+                    edata = json.loads(epath.read_text(encoding="utf-8"))
+                    ocr_docs.append(
+                        {
+                            "name": f"dummy:{fname}",
+                            "kind": fpath.suffix.lstrip("."),
+                            "path": fpath,
+                            "expected": {
+                                k: edata.get(k)
+                                for k in (
+                                    "invoice_number",
+                                    "invoice_date",
+                                    "supplier_name",
+                                    "customer_name",
+                                    "subtotal",
+                                    "tax",
+                                    "total",
+                                    "currency",
+                                )
+                            },
+                        }
+                    )
+            if ocr_docs:
+                ocr_stats = _evaluate_group(ocr_docs, processor, det_extractor)
+
         results = {
             "deterministic_valid": det_valid,
             "corrupted_handling": corrupted_stats,
             "llm_pdf_only": llm_pdf_stats,
+            "ocr_dummy": ocr_stats,
         }
 
         if write_report:
@@ -328,7 +424,29 @@ def _write_markdown_report(results: dict) -> None:
     lines.extend(
         [
             "",
-            "## 4. Limitations",
+            "## 4. OCR Dummy Files (`invoice_A_scanned.pdf`, `invoice_B_photo.png`)",
+            "",
+        ]
+    )
+    ocr = results.get("ocr_dummy")
+    if ocr is None:
+        lines.append("Skipped (`tesseract` binary not available on PATH in this environment).")
+    else:
+        lines.extend(
+            [
+                "| Metric | Measured Value |",
+                "| :--- | :--- |",
+                f"| Total OCR Documents | {ocr['total']} |",
+                f"| Succeeded | {ocr['succeeded']} |",
+                f"| Field Extraction Accuracy | {ocr['accuracy_pct']}% ({ocr['matched_fields']} / {ocr['total_fields']} fields) |",
+                f"| Average Processing Time | {ocr['avg_time_ms']} ms |",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 5. Limitations",
             "",
             "- **Synthetic clean data:** All 20 valid documents were synthetically generated with clean, consistent layouts rather than noisy real-world vendor invoices.",
             "- **OCR not included in score:** Scanned PDF and image (`JPG`/`PNG`/`TIFF`) OCR accuracy was not included in this evaluation score.",
