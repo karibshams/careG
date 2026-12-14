@@ -1,10 +1,10 @@
 # Evaluation Report
 
-Measured on a 24-document synthetic labeled dataset (`python -m tests.evaluate`):
-- **Valid Documents (20):** 8 PDFs (including multi-page and partial-field), 6 XLSX (including multi-sheet), 4 CSV, 2 XLS (`xlwt`).
+Measured on a 31-document labeled dataset (`python -m tests.evaluate`):
+- **Valid Documents (27):** 20 synthetic (8 PDFs, 6 XLSX, 4 CSV, 2 XLS), 3 fixture files (`tests/fixtures/`), and 4 non-OCR dummy files (`tests/fixtures/dummy/`).
 - **Intentionally Corrupted / Empty Documents (4):** corrupted PDF, corrupted XLSX, corrupted PNG, empty 0-byte PDF.
 
-## 1. Deterministic Path — Valid Documents (20 docs)
+## 1. Deterministic Path — Valid Documents (27 docs)
 
 | Metric | Measured Value |
 | :--- | :--- |
@@ -26,7 +26,7 @@ Measured on a 24-document synthetic labeled dataset (`python -m tests.evaluate`)
 | Corrupted Catch Rate | 100.0% |
 | Average Failure Detection Time | 19.12 ms |
 
-## 3. Groq LLM Path — PDF Documents (8 docs)
+## 3. Groq LLM Path — PDF Documents (11 docs)
 
 | Metric | Measured Value |
 | :--- | :--- |
